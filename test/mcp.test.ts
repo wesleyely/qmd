@@ -1077,6 +1077,35 @@ describe.skipIf(!!process.env.CI)("MCP HTTP Transport", () => {
     expect(json.result.serverInfo.name).toBe("qmd");
   });
 
+  test("POST /mcp initialize serves cached instructions across sessions", async () => {
+    sessionId = null; // force a fresh session
+    const first = await mcpRequest({
+      jsonrpc: "2.0", id: 10, method: "initialize",
+      params: { protocolVersion: "2025-03-26", capabilities: {}, clientInfo: { name: "test", version: "1.0" } },
+    });
+    const firstInstructions = first.json.result.instructions;
+    expect(typeof firstInstructions).toBe("string");
+    expect(firstInstructions.length).toBeGreaterThan(0);
+
+    // Change the index under the server. Without the cache the next
+    // initialize would rebuild instructions and report the new document
+    // count; with it, the same string is served until the TTL lapses.
+    const db = openDatabase(httpTestDbPath);
+    const now = new Date().toISOString();
+    db.prepare(`INSERT OR IGNORE INTO content (hash, doc, created_at) VALUES (?, ?, ?)`)
+      .run("hash-instr-cache", "# Cache probe\nbody", now);
+    db.prepare(`INSERT INTO documents (collection, path, title, hash, created_at, modified_at, active) VALUES ('docs', ?, ?, ?, ?, ?, 1)`)
+      .run("instructions-cache-probe.md", "Cache Probe", "hash-instr-cache", now, now);
+    db.close();
+
+    sessionId = null; // second fresh session
+    const second = await mcpRequest({
+      jsonrpc: "2.0", id: 11, method: "initialize",
+      params: { protocolVersion: "2025-03-26", capabilities: {}, clientInfo: { name: "test", version: "1.0" } },
+    });
+    expect(second.json.result.instructions).toBe(firstInstructions);
+  });
+
   test("POST /mcp tools/list returns registered tools", async () => {
     // Initialize first (required by MCP protocol)
     await mcpRequest({
